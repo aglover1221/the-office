@@ -1,0 +1,41 @@
+x-common: &common
+  build: .
+  restart: unless-stopped
+  network_mode: host
+  volumes:
+    # Claude CLI auth (shared)
+    - /home/Ubuntu/.claude:/home/office/.claude
+    - /home/Ubuntu/.claude.json:/home/office/.claude.json
+    # SSH keys for reaching GPU servers (shared)
+    - /home/Ubuntu/.ssh:/home/office/.ssh:ro
+
+services:
+  agent-1:
+    <<: *common
+    container_name: agent-1
+    environment:
+      - DISCORD_TOKEN=${AGENT_1_DISCORD_TOKEN}
+      - AGENT_NAME=${AGENT_1_NAME:-Agent 1}
+      - AGENT_DESCRIPTION=${AGENT_1_DESCRIPTION:-}
+    volumes:
+      - /home/Ubuntu/.claude:/home/office/.claude
+      - /home/Ubuntu/.claude.json:/home/office/.claude.json
+      - /home/Ubuntu/.ssh:/home/office/.ssh:ro
+      - agent-1-data:/app/data
+
+  agent-2:
+    <<: *common
+    container_name: agent-2
+    environment:
+      - DISCORD_TOKEN=${AGENT_2_DISCORD_TOKEN}
+      - AGENT_NAME=${AGENT_2_NAME:-Agent 2}
+      - AGENT_DESCRIPTION=${AGENT_2_DESCRIPTION:-}
+    volumes:
+      - /home/Ubuntu/.claude:/home/office/.claude
+      - /home/Ubuntu/.claude.json:/home/office/.claude.json
+      - /home/Ubuntu/.ssh:/home/office/.ssh:ro
+      - agent-2-data:/app/data
+
+volumes:
+  agent-1-data:
+  agent-2-data:
