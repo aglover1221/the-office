@@ -1,4 +1,4 @@
-import { Message, TextChannel } from "discord.js";
+import { Message, TextChannel, WebhookClient } from "discord.js";
 import { ChannelMessage } from "../sessions/manager.js";
 
 const MAX_LENGTH = 2000;
@@ -112,4 +112,14 @@ export async function sendChunked(
     messages.push(await channel.send(chunk));
   }
   return messages;
+}
+
+export async function sendViaWebhook(
+  webhook: WebhookClient,
+  msg: ChannelMessage
+): Promise<void> {
+  const chunks = formatChannelMessage(msg);
+  for (const chunk of chunks) {
+    await webhook.send(chunk);
+  }
 }

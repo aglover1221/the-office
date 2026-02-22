@@ -23,68 +23,104 @@ type MessageHandler = (message: ChannelMessage) => Promise<void>;
 
 interface QueuedRequest {
   prompt: string;
+  description?: string;
   onMessage: MessageHandler;
   resolve: () => void;
   reject: (err: Error) => void;
 }
 
+export interface HandleMessageOptions {
+  sessionKey: string;
+  prompt: string;
+  description?: string;
+  onMessage: MessageHandler;
+}
+
 export class SessionManager {
   private store: SessionStore;
-  private agentDescription?: string;
+  private defaultDescription?: string;
   private queues = new Map<string, QueuedRequest[]>();
   private processing = new Set<string>();
   private abortControllers = new Map<string, AbortController>();
 
-  constructor(store: SessionStore, agentDescription?: string) {
+  constructor(store: SessionStore, defaultDescription?: string) {
     this.store = store;
-    this.agentDescription = agentDescription;
+    this.defaultDescription = defaultDescription;
   }
 
+  async handleMessage(options: HandleMessageOptions): Promise<void>;
   async handleMessage(
     channelId: string,
     prompt: string,
     onMessage: MessageHandler
+  ): Promise<void>;
+  async handleMessage(
+    optionsOrChannelId: HandleMessageOptions | string,
+    prompt?: string,
+    onMessage?: MessageHandler
   ): Promise<void> {
+    let sessionKey: string;
+    let actualPrompt: string;
+    let description: string | undefined;
+    let handler: MessageHandler;
+
+    if (typeof optionsOrChannelId === "string") {
+      sessionKey = optionsOrChannelId;
+      actualPrompt = prompt!;
+      handler = onMessage!;
+    } else {
+      sessionKey = optionsOrChannelId.sessionKey;
+      actualPrompt = optionsOrChannelId.prompt;
+      description = optionsOrChannelId.description;
+      handler = optionsOrChannelId.onMessage;
+    }
+
     return new Promise<void>((resolve, reject) => {
-      const request: QueuedRequest = { prompt, onMessage, resolve, reject };
+      const request: QueuedRequest = {
+        prompt: actualPrompt,
+        description,
+        onMessage: handler,
+        resolve,
+        reject,
+      };
 
-      if (!this.queues.has(channelId)) {
-        this.queues.set(channelId, []);
+      if (!this.queues.has(sessionKey)) {
+        this.queues.set(sessionKey, []);
       }
-      this.queues.get(channelId)!.push(request);
+      this.queues.get(sessionKey)!.push(request);
 
-      if (!this.processing.has(channelId)) {
-        this.processQueue(channelId);
+      if (!this.processing.has(sessionKey)) {
+        this.processQueue(sessionKey);
       }
     });
   }
 
-  private async processQueue(channelId: string): Promise<void> {
-    if (this.processing.has(channelId)) return;
-    this.processing.add(channelId);
+  private async processQueue(sessionKey: string): Promise<void> {
+    if (this.processing.has(sessionKey)) return;
+    this.processing.add(sessionKey);
 
-    const queue = this.queues.get(channelId);
+    const queue = this.queues.get(sessionKey);
     while (queue && queue.length > 0) {
       const request = queue.shift()!;
       try {
-        await this.processRequest(channelId, request);
+        await this.processRequest(sessionKey, request);
         request.resolve();
       } catch (err) {
         request.reject(err instanceof Error ? err : new Error(String(err)));
       }
     }
 
-    this.processing.delete(channelId);
+    this.processing.delete(sessionKey);
   }
 
   private async runAndHandle(
-    channelId: string,
+    sessionKey: string,
     prompt: string,
     sessionId: string | undefined,
     onMessage: MessageHandler
   ): Promise<{ retryWithoutSession: boolean }> {
     const abortController = new AbortController();
-    this.abortControllers.set(channelId, abortController);
+    this.abortControllers.set(sessionKey, abortController);
 
     let gotError = false;
     let errorResult: string | null = null;
@@ -97,13 +133,13 @@ export class SessionManager {
     });
 
     for await (const event of events) {
-      console.log(`[event] ${channelId}: type=${event.type}`);
+      console.log(`[event] ${sessionKey}: type=${event.type}`);
 
       switch (event.type) {
         case "system": {
           const sys = event as SystemEvent;
           if (sys.subtype === "init" && sys.session_id) {
-            this.store.setSession(channelId, sys.session_id);
+            this.store.setSession(sessionKey, sys.session_id);
           }
           break;
         }
@@ -137,16 +173,14 @@ export class SessionManager {
         case "result": {
           const result = event as ResultEvent;
           if (result.session_id) {
-            this.store.setSession(channelId, result.session_id);
+            this.store.setSession(sessionKey, result.session_id);
           }
-          this.store.touchSession(channelId);
+          this.store.touchSession(sessionKey);
 
           if (result.is_error) {
             gotError = true;
             errorResult = result.result;
           } else if (!sentAssistantMessage && result.result) {
-            // Only send result text if no assistant messages were already sent
-            // (avoids duplicate output since result.result echoes the last assistant message)
             await onMessage({
               text: result.result,
               toolUses: [],
@@ -160,7 +194,6 @@ export class SessionManager {
       }
     }
 
-    // If we got an error result and were using a session, signal retry
     if (gotError && sessionId) {
       return { retryWithoutSession: true };
     }
@@ -178,33 +211,35 @@ export class SessionManager {
     return { retryWithoutSession: false };
   }
 
-  private prependDescription(prompt: string): string {
-    if (this.agentDescription) {
-      return `[You are ${this.agentDescription}]\n\n${prompt}`;
+  private prependDescription(prompt: string, description?: string): string {
+    const desc = description ?? this.defaultDescription;
+    if (desc) {
+      return `[You are ${desc}]\n\n${prompt}`;
     }
     return prompt;
   }
 
   private async processRequest(
-    channelId: string,
+    sessionKey: string,
     request: QueuedRequest
   ): Promise<void> {
-    const session = this.store.getSession(channelId);
+    const session = this.store.getSession(sessionKey);
     const sessionId = session?.session_id;
-    // Prepend agent description only for new sessions
-    const prompt = sessionId ? request.prompt : this.prependDescription(request.prompt);
+    const prompt = sessionId
+      ? request.prompt
+      : this.prependDescription(request.prompt, request.description);
 
     try {
       const { retryWithoutSession } = await this.runAndHandle(
-        channelId,
+        sessionKey,
         prompt,
         sessionId,
         request.onMessage
       );
 
       if (retryWithoutSession) {
-        console.log(`[session] ${channelId}: resume failed, starting fresh`);
-        this.store.deleteSession(channelId);
+        console.log(`[session] ${sessionKey}: resume failed, starting fresh`);
+        this.store.deleteSession(sessionKey);
         await request.onMessage({
           text: "Previous session expired. Starting fresh.",
           toolUses: [],
@@ -213,8 +248,8 @@ export class SessionManager {
         });
 
         await this.runAndHandle(
-          channelId,
-          this.prependDescription(request.prompt),
+          sessionKey,
+          this.prependDescription(request.prompt, request.description),
           undefined,
           request.onMessage
         );
@@ -222,10 +257,9 @@ export class SessionManager {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
 
-      // If we were using a session and it failed, retry without resume
       if (sessionId) {
-        console.log(`[session] ${channelId}: resume threw error, starting fresh: ${message}`);
-        this.store.deleteSession(channelId);
+        console.log(`[session] ${sessionKey}: resume threw error, starting fresh: ${message}`);
+        this.store.deleteSession(sessionKey);
         await request.onMessage({
           text: "Previous session expired. Starting fresh.",
           toolUses: [],
@@ -235,8 +269,8 @@ export class SessionManager {
 
         try {
           await this.runAndHandle(
-            channelId,
-            this.prependDescription(request.prompt),
+            sessionKey,
+            this.prependDescription(request.prompt, request.description),
             undefined,
             request.onMessage
           );
@@ -262,12 +296,12 @@ export class SessionManager {
         error: message,
       });
     } finally {
-      this.abortControllers.delete(channelId);
+      this.abortControllers.delete(sessionKey);
     }
   }
 
-  abortChannel(channelId: string): boolean {
-    const controller = this.abortControllers.get(channelId);
+  abortChannel(sessionKey: string): boolean {
+    const controller = this.abortControllers.get(sessionKey);
     if (controller) {
       controller.abort();
       return true;
@@ -275,14 +309,14 @@ export class SessionManager {
     return false;
   }
 
-  resetChannel(channelId: string): void {
-    this.abortChannel(channelId);
-    this.store.deleteSession(channelId);
-    this.queues.delete(channelId);
+  resetChannel(sessionKey: string): void {
+    this.abortChannel(sessionKey);
+    this.store.deleteSession(sessionKey);
+    this.queues.delete(sessionKey);
   }
 
-  isProcessing(channelId: string): boolean {
-    return this.processing.has(channelId);
+  isProcessing(sessionKey: string): boolean {
+    return this.processing.has(sessionKey);
   }
 
   abortAll(): void {

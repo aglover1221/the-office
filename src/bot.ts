@@ -10,7 +10,7 @@ import {
 } from "discord.js";
 import { SessionManager, ChannelMessage } from "./sessions/manager.js";
 import { SessionStore } from "./sessions/store.js";
-import { commands, handleCommand } from "./discord/commands.js";
+import { commands, handleCommand, initWebhookClients } from "./discord/commands.js";
 import { formatChannelMessage, sendChunked, sendTyping } from "./discord/output.js";
 
 export interface BotOptions {
@@ -105,17 +105,20 @@ export class Bot {
         interaction as ChatInputCommandInteraction,
         this.manager,
         this.store,
-        this.agentName
+        this.agentName,
+        (channel: TextChannel) => this.getChannelContext(channel)
       );
     });
   }
 
   private async getChannelContext(
     channel: TextChannel,
-    currentMessage: Message
+    beforeMessage?: Message
   ): Promise<string | null> {
     try {
-      const messages = await channel.messages.fetch({ limit: 50, before: currentMessage.id });
+      const fetchOpts: { limit: number; before?: string } = { limit: 50 };
+      if (beforeMessage) fetchOpts.before = beforeMessage.id;
+      const messages = await channel.messages.fetch(fetchOpts);
       if (messages.size === 0) return null;
 
       const lines = messages
@@ -133,6 +136,9 @@ export class Bot {
   }
 
   async start(): Promise<void> {
+    // Reconnect webhook clients for existing agents
+    initWebhookClients(this.store);
+
     // Register slash commands
     const rest = new REST().setToken(this.token);
     const commandData = commands.map((c) => c.toJSON());
