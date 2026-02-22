@@ -17,11 +17,14 @@ services:
       - DISCORD_TOKEN=${AGENT_1_DISCORD_TOKEN}
       - AGENT_NAME=${AGENT_1_NAME:-Agent 1}
       - AGENT_DESCRIPTION=${AGENT_1_DESCRIPTION:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - GITHUB_REPO=${GITHUB_REPO}
     volumes:
       - /home/Ubuntu/.claude:/home/office/.claude
       - /home/Ubuntu/.claude.json:/home/office/.claude.json
       - /home/Ubuntu/.ssh:/home/office/.ssh:ro
       - agent-1-data:/app/data
+      - agent-1-workspace:/home/office/workspace
 
   agent-2:
     <<: *common
@@ -30,12 +33,17 @@ services:
       - DISCORD_TOKEN=${AGENT_2_DISCORD_TOKEN}
       - AGENT_NAME=${AGENT_2_NAME:-Agent 2}
       - AGENT_DESCRIPTION=${AGENT_2_DESCRIPTION:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - GITHUB_REPO=${GITHUB_REPO}
     volumes:
       - /home/Ubuntu/.claude:/home/office/.claude
       - /home/Ubuntu/.claude.json:/home/office/.claude.json
       - /home/Ubuntu/.ssh:/home/office/.ssh:ro
       - agent-2-data:/app/data
+      - agent-2-workspace:/home/office/workspace
 
 volumes:
   agent-1-data:
+  agent-1-workspace:
   agent-2-data:
+  agent-2-workspace:
